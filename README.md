@@ -145,6 +145,25 @@ active and forward completion, blocked, and user-input states immediately. On
 other hosts, treat `live.md` as the status source and disclose that automatic
 chat notification is unavailable.
 
+Terminal handoffs use a durable outbox in `.agent/terminal_events.json`:
+
+```bash
+python3 scripts/mission_terminal_events.py --root /tmp/example-agent emit --run-id run_123 --kind completed --summary "Task complete"
+python3 scripts/mission_terminal_events.py --root /tmp/example-agent pending
+python3 scripts/mission_terminal_events.py --root /tmp/example-agent forward --event-id terminal_123
+python3 scripts/mission_terminal_events.py --root /tmp/example-agent ack --event-id terminal_123 --by parent
+```
+
+Emission is idempotent per run and terminal kind. `forward` records attempts and
+leaves the event pending until the parent acknowledges it. Re-forwarding an
+acknowledged event is a no-op. The host mailbox transports the event; this file
+preserves delivery truth across retries and crashes.
+
+For retained sessions, run the watcher with `--exit-on-status dormant
+--exit-on-status stopped`, restart it when work resumes, and leave only the
+worker dormant. For one-shot sessions, end the worker after acknowledgement.
+Finalization and cancellation must stop the watcher in a cleanup path.
+
 `run start` clears per-run sections in `live.md` so the next close does not
 inherit stale commands, claims, artifacts, failures, or next actions. JSON state
 mutations use a simple per-file lock and atomic replace to avoid corrupting

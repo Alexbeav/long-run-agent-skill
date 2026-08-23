@@ -7,6 +7,7 @@ import argparse
 import datetime as _dt
 import hashlib
 import pathlib
+import re
 import sys
 import time
 
@@ -84,6 +85,11 @@ def ensure_file(path: pathlib.Path, create: bool) -> None:
     path.write_text(TEMPLATE, encoding="utf-8")
 
 
+def agent_status(data: bytes) -> str:
+    match = re.search(r"(?im)^- Status:\s*([^\r\n]+)", data.decode("utf-8", errors="replace"))
+    return match.group(1).strip().lower() if match else ""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("live_file", help="Markdown live.md file to watch")
@@ -91,6 +97,12 @@ def main() -> int:
     parser.add_argument("--interval", type=float, default=1.0, help="poll interval in seconds")
     parser.add_argument("--once", action="store_true", help="print once and exit")
     parser.add_argument("--quiet-initial", action="store_true", help="do not print the initial file content")
+    parser.add_argument(
+        "--exit-on-status",
+        action="append",
+        default=[],
+        help="exit cleanly when Agent Status matches this value; repeat for multiple values",
+    )
     args = parser.parse_args()
 
     path = pathlib.Path(args.live_file).expanduser().resolve()
@@ -100,6 +112,9 @@ def main() -> int:
     last_digest = digest(data)
     if not args.quiet_initial:
         emit(path, data, "INITIAL")
+    exit_statuses = {value.strip().lower() for value in args.exit_on_status}
+    if agent_status(data) in exit_statuses:
+        return 0
     if args.once:
         return 0
 
@@ -110,6 +125,8 @@ def main() -> int:
         if current_digest != last_digest:
             last_digest = current_digest
             emit(path, data, "UPDATED")
+            if agent_status(data) in exit_statuses:
+                return 0
 
 
 if __name__ == "__main__":

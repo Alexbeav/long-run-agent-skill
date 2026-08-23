@@ -35,6 +35,10 @@ python3 <skill-path>/scripts/mission_harness.py --root <project-root> state summ
 python3 <skill-path>/scripts/mission_harness.py --root <project-root> index rebuild
 python3 <skill-path>/scripts/mission_harness.py --root <project-root> index search "query terms"
 python3 <skill-path>/scripts/mission_harness.py --root <project-root> index status
+python3 <skill-path>/scripts/mission_terminal_events.py --root <project-root> emit --run-id <run-id> --kind completed --summary "..."
+python3 <skill-path>/scripts/mission_terminal_events.py --root <project-root> pending
+python3 <skill-path>/scripts/mission_terminal_events.py --root <project-root> forward --event-id <event-id>
+python3 <skill-path>/scripts/mission_terminal_events.py --root <project-root> ack --event-id <event-id> --by parent
 python3 <skill-path>/scripts/mission_records_recent.py --root <project-root> claims --limit 5
 python3 <skill-path>/scripts/mission_artifact_materialize.py --root <project-root> --id <artifact-id>
 python3 <skill-path>/scripts/mission_artifact_materialize.py --root <project-root> --path <new-evidence-path>
@@ -118,7 +122,7 @@ Operational rules:
 6. Do not duplicate the worker's work in the main thread. Do not stream detailed progress back into the main thread. If the user sends steering in chat, append or forward only that steering to `live.md` or the worker.
 7. Tell the user where `live.md` is and that they can edit it to steer, answer questions, stop, or request status.
 8. If the host provides a subagent wait or mailbox mechanism, keep the parent turn active with that mechanism. Prefer long event-driven waits over busy polling. Do not send a final response merely because the worker has started.
-9. When the worker reports completion, a blocker, or a question requiring user input, immediately send the user a self-contained status message. The user must not need to ask for progress to surface an already-recorded terminal state.
+9. When the worker reports a terminal-event ID, immediately send the user a self-contained status message, then acknowledge that ID with `mission_terminal_events.py ack --by parent`. Forward and acknowledge each ID once; pending events are safe to retry because IDs and acknowledgements are durable.
 10. If the host cannot keep the parent turn active or wake it after return, state before returning that automatic chat notification is unavailable and that `live.md` is the status source. Do not promise a later chat message.
 11. Do not treat apparent task completion as the end of the durable worker session. The worker should go dormant and wait for the next `live.md` update unless the user explicitly directs it to stop.
 
@@ -134,7 +138,7 @@ Run directory: <run-dir>
 Live control: <run-dir>/.agent/live.md
 
 You are the only worker for this long run. Keep the main thread thin: do all substantive orchestration, research, implementation, verification, and state tracking in your own context and artifacts. Do not spawn, delegate to, or request any additional subagents. Create and maintain `.agent/live.md`. Run the watcher script from the skill and check it regularly. If you need user input, write the question into `live.md` and wait for the user's reply there. Treat STOP or PAUSE directives in `live.md` as higher priority than the original task.
-Before becoming dormant or waiting for user input, send the parent agent a concise completion, blocked, or question message using the host's subagent mailbox when available. Recording state in `live.md` remains mandatory and is not replaced by the message.
+Before becoming dormant or waiting for user input, emit a durable terminal event, run `forward` for its event ID, and send the parent a concise completion, blocked, or question message containing that ID using the host's subagent mailbox when available. If acknowledgement is absent, keep the event pending for retry. Recording state in `live.md` remains mandatory and is not replaced by the message.
 ```
 
 ## Worker Workflow
@@ -144,7 +148,7 @@ Before becoming dormant or waiting for user input, send the parent agent a conci
 
 ```bash
 python3 <skill-path>/scripts/mission_harness.py --root <run-dir> init
-python3 <skill-path>/scripts/watch_live_file.py <run-dir>/.agent/live.md --create --interval 1
+python3 <skill-path>/scripts/watch_live_file.py <run-dir>/.agent/live.md --create --interval 1 --exit-on-status dormant --exit-on-status stopped
 ```
 
 3. At the start of the session, reveal `live.md` in Finder, Windows File Explorer, or the local file manager unless it already appears to be open:
@@ -153,13 +157,13 @@ python3 <skill-path>/scripts/watch_live_file.py <run-dir>/.agent/live.md --creat
 python3 <skill-path>/scripts/reveal_live_file.py <run-dir>/.agent/live.md --skip-if-open
 ```
 
-4. Keep the watcher session running. Poll its output after each batch of work and before decisions that would be hard to unwind.
+4. In retained-session mode, keep the worker dormant after a task but stop its watcher on `dormant` and restart the watcher when work resumes. In one-shot mode, stop both watcher and worker after the terminal event is acknowledged. Always clean up the watcher in a `finally` path on finalization or cancellation.
 5. Do not create child subagents. Complete the long run in this worker context, using local tools and durable run-directory artifacts instead of delegation.
 6. Maintain `.agent/live.md` with the stable sections created by `init`.
 7. If blocked on a user decision, update `Agent Questions`, set `Run Status` to waiting, notify the parent through the host mailbox when available, and wait for a file change before continuing.
 8. If `live.md` says `STOP`, stop after making the workspace consistent and write a brief status. If it says `PAUSE`, stop taking new actions and wait for `RESUME`.
 9. Save durable artifacts in the run directory: notes, logs, generated files, validation outputs, and final summaries that would otherwise bloat the main chat.
-10. When the current task appears complete, do not exit. Update `Agent Status` to `dormant`, write the completion summary and artifact paths into `live.md` or durable run records, notify the parent through the host mailbox when available, then wait for the next file update.
+10. When the current task appears complete, emit and forward a durable terminal event, update `Agent Status` to `dormant`, and let the watcher exit. Notify the parent with the event ID, then wait without a watcher until the next host message; restart it when resumed.
 11. End the worker only when the user gives an explicit termination directive such as `STOP` or `FINALIZE AND STOP`. A plain `FINALIZE` means write a concise final summary and then return to dormant waiting.
 12. Keep final responses concise. Point to the run directory and the important artifact paths instead of pasting long logs.
 

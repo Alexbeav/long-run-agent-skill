@@ -8,6 +8,7 @@ search index that can be deleted and rebuilt from `.agent/` records.
 from __future__ import annotations
 
 import json
+import contextlib
 import pathlib
 import re
 import sqlite3
@@ -276,26 +277,30 @@ def ensure_schema(conn: sqlite3.Connection) -> bool:
 
 
 def build_database(db_path: pathlib.Path, records: list[dict[str, Any]]) -> bool:
-    with sqlite3.connect(db_path) as conn:
-        fts_enabled = ensure_schema(conn)
-        for record in records:
-            conn.execute(
-                """
-                INSERT INTO records
-                (id, kind, source_file, source_id, run_id, timestamp, title, body, status, category, path, payload_json)
-                VALUES
-                (:id, :kind, :source_file, :source_id, :run_id, :timestamp, :title, :body, :status, :category, :path, :payload_json)
-                """,
-                record,
-            )
-            if fts_enabled:
+    conn = sqlite3.connect(db_path)
+    try:
+        with conn:
+            fts_enabled = ensure_schema(conn)
+            for record in records:
                 conn.execute(
-                    "INSERT INTO records_fts (id, title, body) VALUES (?, ?, ?)",
-                    (record["id"], record["title"], fts_body(record)),
+                    """
+                    INSERT INTO records
+                    (id, kind, source_file, source_id, run_id, timestamp, title, body, status, category, path, payload_json)
+                    VALUES
+                    (:id, :kind, :source_file, :source_id, :run_id, :timestamp, :title, :body, :status, :category, :path, :payload_json)
+                    """,
+                    record,
                 )
-        conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('record_count', ?)", (str(len(records)),))
-        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('fts_enabled', ?)", (str(fts_enabled).lower(),))
+                if fts_enabled:
+                    conn.execute(
+                        "INSERT INTO records_fts (id, title, body) VALUES (?, ?, ?)",
+                        (record["id"], record["title"], fts_body(record)),
+                    )
+            conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('record_count', ?)", (str(len(records)),))
+            conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('fts_enabled', ?)", (str(fts_enabled).lower(),))
+    finally:
+        conn.close()
     return fts_enabled
 
 
@@ -395,13 +400,13 @@ def search_index(root: pathlib.Path, query: str, limit: int = 20, kind: str = ""
     db_path = database_path(root)
     rebuilt_after_error = False
     try:
-        with sqlite3.connect(db_path) as conn:
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
             rows, used_fts = run_search_query(conn, query, limit, kind)
     except sqlite3.Error:
         rebuild_index(root)
         rebuilt_after_error = True
         try:
-            with sqlite3.connect(db_path) as conn:
+            with contextlib.closing(sqlite3.connect(db_path)) as conn:
                 rows, used_fts = run_search_query(conn, query, limit, kind)
         except sqlite3.Error as exc:
             return {
@@ -448,7 +453,7 @@ def index_status(root: pathlib.Path) -> dict[str, Any]:
     if not db_path.exists():
         return {"ok": True, "db_path": str(db_path), "exists": False, "record_count": 0, "fts_enabled": False}
     try:
-        with sqlite3.connect(db_path) as conn:
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
             count = conn.execute("SELECT COUNT(*) FROM records").fetchone()[0]
             fts_enabled = bool(conn.execute("SELECT name FROM sqlite_master WHERE name = 'records_fts'").fetchone())
     except sqlite3.Error as exc:

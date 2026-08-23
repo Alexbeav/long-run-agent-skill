@@ -88,15 +88,24 @@ def reveal_in_file_manager(path: pathlib.Path) -> None:
         return
 
     if system == "Windows":
-        subprocess.run(["explorer.exe", f"/select,{path}"], check=True)
-        print(f"revealed live file in File Explorer: {path}")
+        result = subprocess.run(["explorer.exe", f"/select,{path}"], check=False)
+        if result.returncode:
+            print(f"requested File Explorer reveal (exit {result.returncode}); live file: {path}", file=sys.stderr)
+        else:
+            print(f"revealed live file in File Explorer: {path}")
         return
 
     if is_wsl():
         windows_path = wsl_windows_path(path)
         if windows_path:
-            subprocess.run(["explorer.exe", f"/select,{windows_path}"], check=True)
-            print(f"revealed live file in Windows File Explorer: {windows_path}")
+            result = subprocess.run(["explorer.exe", f"/select,{windows_path}"], check=False)
+            if result.returncode:
+                print(
+                    f"requested Windows File Explorer reveal (exit {result.returncode}); live file: {windows_path}",
+                    file=sys.stderr,
+                )
+            else:
+                print(f"revealed live file in Windows File Explorer: {windows_path}")
             return
 
     opener = shutil.which("xdg-open")

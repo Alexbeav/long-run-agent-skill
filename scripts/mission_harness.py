@@ -705,7 +705,8 @@ def cmd_state_compact_live(args: argparse.Namespace) -> int:
     stamp = _dt.datetime.now(tz=_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     archive = agent_dir(root) / "archive" / f"live-{stamp}.md"
     atomic_write_text(archive, read_text(path_for(root, "live.md")))
-    note = [f"- Compacted history archived at `.agent/{archive.relative_to(agent_dir(root))}`."]
+    relative_archive = archive.relative_to(agent_dir(root)).as_posix()
+    note = [f"- Compacted history archived at `.agent/{relative_archive}`."]
     sections = ("Commands Run", "Tests / Verification", "Claims Touched", "Artifacts Produced", "Friction Observed")
     replace_live_sections(path_for(root, "live.md"), {section: note for section in sections})
     summarize_state(root)

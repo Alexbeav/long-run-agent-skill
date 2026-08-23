@@ -31,6 +31,11 @@ The installer copies this skill directory, excludes cache/build artifacts, and
 backs up an existing target before replacing it. It does not install system
 packages or start a worker.
 
+Existing installations are backed up outside recursively discovered skill
+directories, under the host's `skill-backups/long-run-agent/` directory. To
+safely relocate older `long-run-agent.backup-*` siblings without deleting them,
+run the installer with `--migrate-legacy-backups`.
+
 Install the MCP server into a Python environment with:
 
 ```bash

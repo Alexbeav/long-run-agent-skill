@@ -45,6 +45,24 @@ def timestamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
 
 
+def backup_root(target: Path) -> Path:
+    """Keep backups outside a host's recursively discovered skills directory."""
+    return target.parent.parent / "skill-backups" / target.name
+
+
+def migrate_legacy_backups(target: Path) -> list[str]:
+    moved: list[str] = []
+    destination_root = backup_root(target) / "legacy"
+    for legacy in sorted(target.parent.glob(f"{target.name}.backup-*")):
+        destination = destination_root / legacy.name
+        if destination.exists():
+            raise InstallError(f"legacy backup destination already exists: {destination}")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(legacy), str(destination))
+        moved.append(str(destination))
+    return moved
+
+
 def host_targets(host: str, custom_target: str | None = None) -> list[Path]:
     if custom_target:
         return [Path(custom_target).expanduser()]
@@ -107,14 +125,19 @@ def build_plan(source: Path, targets: list[Path]) -> list[InstallStep]:
     return steps
 
 
-def execute_plan(steps: list[InstallStep], force: bool) -> int:
+def execute_plan(steps: list[InstallStep], force: bool, migrate_legacy: bool = False) -> int:
     stamp = timestamp()
     for step in steps:
         source = Path(step.source)
         target = Path(step.target)
         target.parent.mkdir(parents=True, exist_ok=True)
+        if migrate_legacy:
+            migrated = migrate_legacy_backups(target)
+            if migrated:
+                step.reason = f"migrated {len(migrated)} legacy backup(s); copy completed"
         if target.exists():
-            backup = target.parent / f"{target.name}.backup-{stamp}"
+            backup = backup_root(target) / stamp
+            backup.parent.mkdir(parents=True, exist_ok=True)
             if backup.exists():
                 if not force:
                     raise InstallError(f"backup path already exists: {backup}; pass --force to replace it")
@@ -123,7 +146,8 @@ def execute_plan(steps: list[InstallStep], force: bool) -> int:
             step.backup = str(backup)
         copy_tree(source, target)
         step.status = "installed"
-        step.reason = "copy completed"
+        if not step.reason.startswith("migrated"):
+            step.reason = "copy completed"
     return 0
 
 
@@ -163,6 +187,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--source", default=str(ROOT), help="Source skill repo directory.")
     parser.add_argument("--target", help="Custom target directory; overrides --host.")
     parser.add_argument("--force", action="store_true", help="Replace a colliding backup path during execute.")
+    parser.add_argument(
+        "--migrate-legacy-backups",
+        action="store_true",
+        help="Move old <skill>.backup-* siblings outside the skills discovery directory; never deletes them.",
+    )
     return parser.parse_args(argv)
 
 
@@ -173,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
         targets = [target.expanduser().resolve() for target in host_targets(args.host, args.target)]
         steps = build_plan(source, targets)
         if args.execute:
-            execute_plan(steps, args.force)
+            execute_plan(steps, args.force, args.migrate_legacy_backups)
         print_payload(steps, args.execute, source, args.json)
         return 0
     except InstallError as exc:

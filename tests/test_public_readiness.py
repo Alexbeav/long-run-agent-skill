@@ -114,6 +114,41 @@ class PublicReadinessTests(unittest.TestCase):
             self.assertFalse((target / ".git").exists())
             self.assertFalse((target / "__pycache__").exists())
 
+    def test_install_moves_backups_outside_skill_discovery_and_migrates_legacy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / "source"
+            target = root / ".codex" / "skills" / "long-run-agent"
+            legacy = target.parent / "long-run-agent.backup-legacy"
+            for path, marker in ((source, "new"), (target, "current"), (legacy, "legacy")):
+                path.mkdir(parents=True)
+                (path / "SKILL.md").write_text(f"---\nname: long-run-agent\n---\n{marker}\n", encoding="utf-8")
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "scripts" / "install_skill.py"),
+                    "--json",
+                    "--execute",
+                    "--migrate-legacy-backups",
+                    "--source",
+                    str(source),
+                    "--target",
+                    str(target),
+                ],
+                cwd=REPO_ROOT,
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            payload = json.loads(result.stdout)
+            backup_root = root / ".codex" / "skill-backups" / "long-run-agent"
+            self.assertTrue(payload["ok"])
+            self.assertFalse(legacy.exists())
+            self.assertTrue((backup_root / "legacy" / legacy.name / "SKILL.md").exists())
+            self.assertTrue(any((path / "SKILL.md").exists() for path in backup_root.iterdir() if path.name != "legacy"))
+            self.assertEqual([path.name for path in target.parent.glob("long-run-agent*")], ["long-run-agent"])
+
     def test_live_md_is_the_only_documented_control_plane(self) -> None:
         docs = "\n".join(
             [
